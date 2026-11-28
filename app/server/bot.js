@@ -37,6 +37,52 @@ function sanitizeTelegramError(msg) {
   return String(msg || '').replace(/bot\d+:[A-Za-z0-9_-]+/g, 'bot***');
 }
 
+let activeBot = null;
+let customNotificationSender = null;
+
+export function setCustomNotificationSender(fn) {
+  customNotificationSender = fn;
+}
+
+function getOrInitBot() {
+  if (activeBot) return activeBot;
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (token) {
+    activeBot = new TelegramBot(token, { polling: false });
+    return activeBot;
+  }
+  return null;
+}
+
+export async function sendDealNotification(chatId, text, button) {
+  if (customNotificationSender) {
+    return await customNotificationSender(chatId, text, button);
+  }
+  const bot = getOrInitBot();
+  if (!bot) {
+    console.log(`[bot-notification] chat:${chatId} text:"${text}" button:[${button?.text} -> ${button?.url}]`);
+    return true;
+  }
+  try {
+    const options = {};
+    if (button && button.text && button.url) {
+      options.reply_markup = {
+        inline_keyboard: [[{ text: button.text, url: button.url }]]
+      };
+    }
+    await bot.sendMessage(chatId, text, options);
+    return true;
+  } catch (err) {
+    const safeMsg = sanitizeTelegramError(err?.message || err);
+    console.error(`[bot] failed to send notification to chat ${chatId}:`, safeMsg);
+    if (err?.response?.statusCode === 403 || String(safeMsg).includes('403') || String(safeMsg).includes('bot was blocked by the user')) {
+      console.log(`[bot] chat ${chatId} blocked bot, removing all linked wallets`);
+      removeAllLinksForChat(chatId);
+    }
+    return false;
+  }
+}
+
 function setupBot(app, baseUrl, frontendUrl) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   
@@ -47,6 +93,7 @@ function setupBot(app, baseUrl, frontendUrl) {
 
   // Create a bot that uses 'webhook'
   const bot = new TelegramBot(token, { webHook: true });
+  activeBot = bot;
 
   if (typeof baseUrl === 'string' && baseUrl.startsWith('https://')) {
     const cleanBaseUrl = baseUrl.replace(/\/+$/, '');

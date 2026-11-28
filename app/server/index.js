@@ -16,7 +16,7 @@ import {
   verifySignature,
   shortWallet
 } from './tgLinks.js';
-import { processWebhookBatch, setSyncStore } from './events.js';
+import { processWebhookBatch, setSyncStore, processSignature, setFrontendUrl } from './events.js';
 
 // Connection to devnet
 const connection = new Connection(process.env.SOLANA_RPC_URL_DEVNET || clusterApiUrl('devnet'), 'confirmed');
@@ -37,6 +37,7 @@ const dealsData = JSON.parse(fs.readFileSync(path.join(__dirname, 'deals.json'),
 const defaultBaseUrl = process.env.PUBLIC_BASE_URL || 'http://localhost:3001';
 const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
 setupBot(app, defaultBaseUrl, frontendUrl);
+setFrontendUrl(frontendUrl);
 
 // Solana Actions require specific CORS headers
 const corsOptions = {
@@ -759,9 +760,34 @@ app.post('/api/sync/deals/:id', (req, res) => {
     return res.status(400).json({ error: 'bad payload' });
   }
   if (!syncStore.has(id) && syncStore.size >= 500) return res.status(507).json({ error: 'store full' });
+
+  const existing = syncStore.get(id);
+  const oldRaw = Array.isArray(existing?.chain?.sigs) ? existing.chain.sigs : [];
+  const oldSigs = new Set(
+    oldRaw.map(s => (typeof s === 'string' ? s : s?.sig)).filter(Boolean)
+  );
+  const incomingRaw = Array.isArray(chain?.sigs) ? chain.sigs : [];
+  const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+  const newSigs = [];
+  for (const item of incomingRaw) {
+    const s = typeof item === 'string' ? item : item?.sig;
+    if (typeof s === 'string' && BASE58_SIG_RE.test(s) && !oldSigs.has(s) && !newSigs.includes(s)) {
+      newSigs.push(s);
+      if (newSigs.length >= 10) break;
+    }
+  }
+
   syncStore.set(id, { id, deal, chain, updatedAt: Date.now() });
   scheduleSave();
   res.json({ ok: true });
+
+  for (const sig of newSigs) {
+    setImmediate(() => {
+      processSignature(sig, { connection, syncStore }).catch(err => {
+        console.error(`[sync-events] error processing signature ${sig}:`, err?.message || err);
+      });
+    });
+  }
 });
 
 app.get('/api/sync/deals/:id/applications', (req, res) => {

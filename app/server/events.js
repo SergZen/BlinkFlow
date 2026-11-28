@@ -5,6 +5,8 @@ import { fileURLToPath } from 'url';
 import bs58 from 'bs58';
 import { Connection, PublicKey, clusterApiUrl } from '@solana/web3.js';
 import { getLinksForWallet, shortWallet } from './tgLinks.js';
+import { sendDealNotification } from './bot.js';
+import { formatDealLabel, getDealButton, isKeyEvent, getDealMessage } from './messages.js';
 
 export const PROGRAM_ID = '3vJWWymQCHkntbWTgPfL2ujrquLrYHLneqzebr7bnkik';
 const COMPLETE_TASK_DISC = Buffer.from([166, 182, 255, 19, 234, 8, 253, 49]);
@@ -184,6 +186,14 @@ export function setSyncStore(store) {
   defaultSyncStore = store;
 }
 
+let activeFrontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+export function setFrontendUrl(url) {
+  if (url) activeFrontendUrl = url;
+}
+export function getFrontendUrl() {
+  return activeFrontendUrl;
+}
+
 function getActiveSyncStore(provided) {
   if (provided) return provided;
   if (defaultSyncStore) return defaultSyncStore;
@@ -212,12 +222,12 @@ async function resolvePartiesAndAmount(rawEvent, conn, syncStore, forceAmount) {
 
   if (syncStore && deal) {
     for (const item of syncStore.values()) {
-      const chainDeal = item?.chain?.deal || item?.deal?.chain?.deal;
+      const chainDeal = item?.chain?.deal || item?.chain?.dealPubkey || item?.deal?.chain?.deal;
       if (chainDeal === deal) {
         dealId = item.id || null;
         title = item.deal?.title || null;
-        customer = customer || item.chain?.customer || item.deal?.customer || null;
-        contractor = contractor || item.chain?.contractor || item.deal?.contractor || null;
+        customer = customer || item.chain?.customer || item.deal?.customer || item.deal?.customerWallet || null;
+        contractor = contractor || item.chain?.contractor || item.deal?.contractor || item.deal?.contractorWallet || null;
         break;
       }
     }
@@ -279,10 +289,50 @@ async function resolvePartiesAndAmount(rawEvent, conn, syncStore, forceAmount) {
   return { dealId, title, customer, contractor, amount };
 }
 
-export function onDealEvent({ type, deal, dealId, title, taskIndex, amount, customer, contractor, customerWin, signature }) {
+export async function onDealEvent({ type, deal, dealId, title, taskIndex, amount, customer, contractor, customerWin, signature }) {
   console.log(
     `[deal-event] ${type} deal:${shortWallet(deal)} customer:${shortWallet(customer)} contractor:${shortWallet(contractor)}${taskIndex !== undefined && taskIndex !== null ? ` task:#${taskIndex}` : ''}${amount !== undefined && amount !== null ? ` amount:${amount}` : ''}`
   );
+
+  const event = { type, deal, dealId, title, taskIndex, amount, customer, contractor, customerWin, signature };
+  const dealLabel = formatDealLabel(deal, dealId, title);
+  const button = getDealButton(event, getFrontendUrl());
+
+  const sendsByChat = new Map();
+
+  if (customer) {
+    const custMsg = getDealMessage('customer', event, dealLabel);
+    if (custMsg) {
+      const isKey = isKeyEvent('customer', type);
+      const links = getLinksForWallet(customer);
+      for (const link of links) {
+        if (link.mode === 'key' && !isKey) continue;
+        sendsByChat.set(link.chatId, { text: custMsg, button });
+      }
+    }
+  }
+
+  if (contractor) {
+    const contMsg = getDealMessage('contractor', event, dealLabel);
+    if (contMsg) {
+      const isKey = isKeyEvent('contractor', type);
+      const links = getLinksForWallet(contractor);
+      for (const link of links) {
+        if (link.mode === 'key' && !isKey) continue;
+        if (!sendsByChat.has(link.chatId)) {
+          sendsByChat.set(link.chatId, { text: contMsg, button });
+        }
+      }
+    }
+  }
+
+  for (const [chatId, { text, button: btn }] of sendsByChat.entries()) {
+    try {
+      await sendDealNotification(chatId, text, btn);
+    } catch (err) {
+      console.error(`[events] error sending notification to chat ${chatId}:`, err?.message || err);
+    }
+  }
 }
 
 export async function processTransaction(tx, options = {}) {
@@ -398,7 +448,7 @@ export async function processTransaction(tx, options = {}) {
       customerWin: ev.customerWin,
       signature
     };
-    onDealEvent(finalEvent);
+    await onDealEvent(finalEvent);
     results.push(finalEvent);
   }
 
@@ -420,5 +470,55 @@ export async function processWebhookBatch(transactions, options = {}) {
     } catch (err) {
       console.error(`[events] error processing tx ${shortWallet(signature)}:`, err.message);
     }
+  }
+}
+
+const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+
+export async function processSignature(sig, options = {}) {
+  if (!sig || typeof sig !== 'string' || !BASE58_SIG_RE.test(sig)) return [];
+  if (isSeen(sig)) return [];
+
+  const conn = options.connection || defaultConnection;
+  let tx = null;
+  for (let attempt = 0; attempt <= 6; attempt++) {
+    if (isSeen(sig)) return [];
+    try {
+      tx = await conn.getTransaction(sig, {
+        maxSupportedTransactionVersion: 0,
+        commitment: 'confirmed'
+      });
+      if (tx) break;
+    } catch {
+      // transient RPC error
+    }
+    if (attempt < 6) {
+      await new Promise(res => setTimeout(res, 2000));
+    }
+  }
+
+  if (!tx) {
+    console.warn(`[events] transaction ${shortWallet(sig)} not found after 6 retries`);
+    return [];
+  }
+
+  if (typeof tx.blockTime === 'number') {
+    const ageSec = Math.floor(Date.now() / 1000) - tx.blockTime;
+    const maxAgeSec = options.maxAgeSec !== undefined ? options.maxAgeSec : 15 * 60;
+    if (ageSec > maxAgeSec) {
+      console.log(`[sync-events] transaction ${shortWallet(sig)} is older than 15 minutes, skipping`);
+      markSeen(sig);
+      return [];
+    }
+  }
+
+  if (isSeen(sig)) return [];
+  try {
+    const events = await processTransaction(tx, options);
+    markSeen(sig);
+    return events;
+  } catch (err) {
+    console.error(`[events] error processing tx ${shortWallet(sig)}:`, err?.message || err);
+    return [];
   }
 }

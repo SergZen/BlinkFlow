@@ -31,7 +31,7 @@ export const Privacy = () => {
         <ul className="list-disc pl-5 space-y-2">
           <li><strong>Wallet public address:</strong> when you connect it (public on-chain data).</li>
           <li><strong>Deal information:</strong> title, amount, deadline, success criteria, and status history that you enter and store with the service.</li>
-          <li><strong>Telegram data:</strong> if you use the bot, your chat ID and the messages you send to it.</li>
+          <li><strong>Telegram data:</strong> if you use the bot, your chat ID and the messages you send to it. If you connect Telegram, we store your chat id and the linked wallet address only to send deal updates; /unsubscribe deletes them.</li>
           <li><strong>Technical logs:</strong> from our hosting provider (IP address, request data).</li>
           <li><strong>Analytics data:</strong> via Google Analytics ONLY if you accept cookies (pages viewed, approximate location, device and browser, referrer; IP anonymization is enabled).</li>
         </ul>
