@@ -11,6 +11,10 @@
 - Telegram bot: [@BlinkFlowApp_bot](https://t.me/BlinkFlowApp_bot)
 - Escrow program (devnet): [`3vJWWymQCHkntbWTgPfL2ujrquLrYHLneqzebr7bnkik`](https://explorer.solana.com/address/3vJWWymQCHkntbWTgPfL2ujrquLrYHLneqzebr7bnkik?cluster=devnet)
 
+## Dev3pack Global Hackathon (27–29 Nov 2026)
+- **Built before the hackathon:** the Anchor escrow program (milestones, disputes, soulbound reputation), the web app, short links with preview cards, the Telegram bot entry point, and wallet-to-Telegram linking (BF-55, 26 Nov).
+- **Built during the hackathon:** on-chain event intake (Helius raw webhook + decoding of Anchor events and the dispute-opened instruction, BF-56), Telegram notifications to both parties for every deal step with "all / key updates" modes and an "Open deal" button (BF-57), and a second intake path that reads new transaction signatures from the app and verifies them on devnet.
+
 ## Try it in 2 minutes
 1. Open the live app with Phantom set to **Devnet**.
 2. Press **Get USDC/SOL** (TEST MODE) to receive test tokens.
@@ -33,6 +37,15 @@ Dispute resolution needs the arbiter wallet, so it is shown only in the demo vid
 - On-chain log of each step with Explorer links. On-chain reputation attributes (Metaplex Core soulbound token) are updated by the program; the Profile page UI is next.
 - Short deal links with preview cards for Telegram, X and Facebook.
 
+## Telegram notifications
+- **How to connect:** Profile → Connect Telegram → sign a message with your wallet (no on-chain transaction or gas fee). The bot opens with a one-time link code to bind the chat.
+- **Commands:**
+  - `/subscribe`: link your wallet or check current subscription status.
+  - `/mywallets`: list all wallets connected to the current Telegram chat.
+  - `/settings`: choose notification mode — all deal updates or key updates only (funding, delivery, completion, disputes).
+  - `/unsubscribe`: unlink wallets and remove stored chat data.
+- **Events:** `ContractorAddedToDeal`, `DealAcceptedByContractor`, `TaskCreated`, `TaskDeposited`, `TaskAcceptedByContractor`, `TaskFinished`, `TaskCompleted`, `TaskReleasedAfterReview`, `TaskRefunded`, `TaskCanceled`, `DisputeOpened`, `DisputeResolved`, and `DealClosed`.
+
 ## Devnet activity
 Test deals on devnet reached every final state: completed (2), cancelled (1), and resolved by the arbiter in both directions: payout to the freelancer and refund to the customer (2).
 
@@ -41,15 +54,15 @@ Test deals on devnet reached every final state: completed (2), cancelled (1), an
 - The arbiter wallet is recorded in each deal at creation; today it is a team wallet. Evidence is exchanged outside the platform; the arbiter's decision is submitted on-chain as a payout or a refund.
 - Disputes are opened by the customer rejecting a delivery. First protocol changes: contractor-opened disputes and a timer-based release that does not need the customer's signature.
 - The program is upgradeable; a multisig is planned before mainnet. Not audited; devnet and test tokens only.
-- Both dispute outcomes were tested on devnet by hand; automated contract tests are next. The program ID and upgrade authority were checked against the deployment.
-- Telegram bot: entry point; notifications, deal list and wallet linking are planned.
+- Both dispute outcomes were tested on devnet by hand; automated contract tests (LiteSVM, 277 cases) were written; publishing them in the repo is next. The program ID and upgrade authority were checked against the deployment.
+- Telegram bot: entry point; wallet linking and notifications are live; a deal list in the bot is next.
 - Next: evidence for disputes, an arbiter network, task criteria and delivery checks.
 - We interviewed five freelancers; four of five raised the conditions under which the money gets released.
 
 ## Repository
 - `solana-program/`: Anchor 0.32 (Rust) escrow program.
 - `app/`: React + TypeScript + Vite web app (wallet-adapter).
-- `app/server/`: Node.js/Express: short links, preview cards, Telegram bot.
+- `app/server/`: Node.js/Express: short links, preview cards, Telegram bot, `app/server/events.js` and `messages.js` (event intake and message texts).
 
 The repository was prepared on Aug 30 and Sept 1 with an empty scaffold; all working code was written after Sept 14, 2026: the web app from Sept 25, the Anchor program added Oct 10.
 
@@ -63,7 +76,7 @@ pnpm dev
 
 # server and bot
 cd app/server
-cp .env.example .env     # FRONTEND_URL, PUBLIC_BASE_URL, TELEGRAM_BOT_TOKEN
+cp .env.example .env     # FRONTEND_URL, PUBLIC_BASE_URL, TELEGRAM_BOT_TOKEN, HELIUS_WEBHOOK_AUTH
 npm install
 node --env-file=.env index.js
 
@@ -73,4 +86,4 @@ anchor build
 ```
 
 ## Team
-Two builders. One built the product, the web app, the server and the Telegram bot; the other developed the Anchor program locally and added it to the repository on Oct 10. Parts of the web app and the bot were written with AI coding assistants (Claude, Gemini).
+Two builders. One built the product, the web app, the server and the Telegram bot; the other developed the Anchor program locally and added it to the repository on Oct 10. The Anchor program was built by the second co-founder before the hackathon. Parts of the web app and the bot were written with AI coding assistants.
