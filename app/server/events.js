@@ -474,33 +474,58 @@ export async function processWebhookBatch(transactions, options = {}) {
 }
 
 const BASE58_SIG_RE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/;
+const fallbackExplorerConnection = new Connection('https://explorer-api.devnet.solana.com', 'confirmed');
+const fallbackPublicConnection = new Connection(clusterApiUrl('devnet'), 'confirmed');
 
 export async function processSignature(sig, options = {}) {
   if (!sig || typeof sig !== 'string' || !BASE58_SIG_RE.test(sig)) return [];
   if (isSeen(sig)) return [];
 
-  const conn = options.connection || defaultConnection;
+  const primaryConn = options.connection || defaultConnection;
+  const connections = [
+    { name: 'primary', conn: primaryConn },
+    { name: 'explorer-api', conn: options.explorerConnection || fallbackExplorerConnection },
+    { name: 'public', conn: options.publicConnection || fallbackPublicConnection }
+  ];
+
   let tx = null;
-  for (let attempt = 0; attempt <= 6; attempt++) {
+  let sourceName = null;
+  let winningConn = null;
+  const loggedErrors = new Set();
+  const maskApiKey = (str) => String(str || '').replace(/api-key=[^&\s]+/g, 'api-key=***');
+
+  for (let round = 1; round <= 8; round++) {
     if (isSeen(sig)) return [];
-    try {
-      tx = await conn.getTransaction(sig, {
-        maxSupportedTransactionVersion: 0,
-        commitment: 'confirmed'
-      });
-      if (tx) break;
-    } catch {
-      // transient RPC error
+    for (const { name, conn } of connections) {
+      try {
+        tx = await conn.getTransaction(sig, {
+          maxSupportedTransactionVersion: 0,
+          commitment: 'confirmed'
+        });
+        if (tx) {
+          sourceName = name;
+          winningConn = conn;
+          break;
+        }
+      } catch (err) {
+        if (!loggedErrors.has(name)) {
+          loggedErrors.add(name);
+          console.warn(`[events] ${name} RPC error: ${maskApiKey(err?.message || err)}`);
+        }
+      }
     }
-    if (attempt < 6) {
-      await new Promise(res => setTimeout(res, 2000));
+    if (tx) break;
+    if (round < 8) {
+      await new Promise(res => setTimeout(res, 2500));
     }
   }
 
   if (!tx) {
-    console.warn(`[events] transaction ${shortWallet(sig)} not found after 6 retries`);
+    console.warn(`[events] transaction ${shortWallet(sig)} not found after 8 retries`);
     return [];
   }
+
+  console.log(`[events] transaction ${shortWallet(sig)} fetched via ${sourceName}`);
 
   if (typeof tx.blockTime === 'number') {
     const ageSec = Math.floor(Date.now() / 1000) - tx.blockTime;
@@ -514,7 +539,7 @@ export async function processSignature(sig, options = {}) {
 
   if (isSeen(sig)) return [];
   try {
-    const events = await processTransaction(tx, options);
+    const events = await processTransaction(tx, { ...options, connection: winningConn || options.connection });
     markSeen(sig);
     return events;
   } catch (err) {
